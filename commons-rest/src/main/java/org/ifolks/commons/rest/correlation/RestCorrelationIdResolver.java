@@ -1,4 +1,4 @@
-package org.ifolks.commons.rest.aspect.correlation;
+package org.ifolks.commons.rest.correlation;
 
 import java.util.List;
 import java.util.regex.Pattern;
@@ -11,9 +11,11 @@ import jakarta.servlet.http.HttpServletRequest;
  * Default lookup priority:
  * <ol>
  * <li>{@code X-Correlation-Id} (de facto industry header)</li>
- * <li>{@code Correlation-Id} (RFC 6648 / legacy iFolks header)</li>
+ * <li>{@code Correlation-Id} (legacy header)</li>
  * <li>{@code traceparent} (W3C Trace Context: extracts the 32-hex {@code trace-id})</li>
  * </ol>
+ *
+ * @author Nicolas Thibault
  */
 public final class RestCorrelationIdResolver {
 

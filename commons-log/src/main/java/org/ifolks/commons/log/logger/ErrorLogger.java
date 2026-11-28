@@ -16,7 +16,7 @@ public class ErrorLogger {
 	private static final Logger classLogger = LoggerFactory.getLogger(ErrorLogger.class);
 	
 	private JsonMapper jsonMapper;	
-	private boolean printErrorStackInRootLogger = true;
+	private boolean printErrorStackInRootLogger = false;
 	
 
 	public void setPrintErrorStackInRootLogger(boolean printErrorStackInRootLogger) {
@@ -36,7 +36,7 @@ public class ErrorLogger {
 	}
 	
 	public ErrorLogger(JsonMapper jsonMapper) {
-		this(jsonMapper, true);
+		this(jsonMapper, false);
 	}
 	
 	public ErrorLogger(JsonMapper jsonMapper, boolean printErrorStackInRootLogger) {

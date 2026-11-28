@@ -1,4 +1,4 @@
-package org.ifolks.commons.rest.aspect.correlation;
+package org.ifolks.commons.rest.correlation;
 
 import java.util.List;
 

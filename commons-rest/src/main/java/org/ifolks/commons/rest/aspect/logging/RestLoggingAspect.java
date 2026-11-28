@@ -1,19 +1,25 @@
 package org.ifolks.commons.rest.aspect.logging;
 
-import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
+import java.util.Objects;
 
 import org.aspectj.lang.ProceedingJoinPoint;
+import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Pointcut;
 import org.ifolks.commons.aop.AspectJUtils;
-import org.ifolks.commons.log.aspects.LoggingAspectTemplate;
+import org.ifolks.commons.log.aspects.annotations.LoggingAspectPointcut;
+import org.ifolks.commons.log.context.RequestChannels;
 import org.ifolks.commons.log.logger.AccessLogger;
-import org.ifolks.commons.log.logger.ErrorLogger;
-import org.ifolks.commons.rest.exception.RestExceptionMapping;
-import org.ifolks.commons.rest.exception.RestExceptionMapping.RestErrorDescriptor;
+import org.ifolks.commons.rest.correlation.RestRequestContextFilter;
+import org.springframework.core.MethodParameter;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -21,77 +27,144 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import jakarta.servlet.http.HttpServletRequest;
 
 /**
- * A simple logging aspect that logs :
- * <li>The request
- * <li>The response
- * <li>Any exception thrown
- * It uses {@link AccessLogger} and {@link ErrorLogger}
+ * Lightweight AOP aspect tracing deserialized {@code @RequestBody} inputs and successful controller
+ * outputs in {@code ACCESS_LOG} (enabling {@code @SensitiveData} redaction via {@link AccessLogger}).
+ * <p>
+ * Exceptions are intentionally allowed to propagate untouched to
+ * {@link org.ifolks.commons.rest.exception.RestExceptionHandler}, which serves as the single place
+ * translating and logging all HTTP errors.
  *
  * @author Nicolas Thibault
  */
 @Aspect
 @Order(2)
-public class RestLoggingAspect extends LoggingAspectTemplate {
+public class RestLoggingAspect {
 
 	/**
-	 * Request attribute set when this aspect has already logged an exception in ACCESS_LOG and ERROR_LOG,
-	 * allowing {@link org.ifolks.commons.rest.exception.RestExceptionHandler} to avoid duplicate logging.
+	 * Request attribute indicating that {@code ACCESS_LOG} {@code REQUEST} has already been emitted for this call.
 	 */
-	public static final String EXCEPTION_LOGGED_ATTRIBUTE = RestLoggingAspect.class.getName() + ".EXCEPTION_LOGGED";
+	public static final String REQUEST_LOGGED_ATTRIBUTE = RestLoggingAspect.class.getName() + ".REQUEST_LOGGED";
 
-	@Override
+	/**
+	 * Request attribute storing the resolved {@code transactionType} so error responses logged by
+	 * {@link org.ifolks.commons.rest.exception.RestExceptionHandler} use the exact same identifier.
+	 */
+	public static final String TRANSACTION_TYPE_ATTRIBUTE = RestLoggingAspect.class.getName() + ".TRANSACTION_TYPE";
+
+	private final AccessLogger accessLogger;
+	private boolean traceRequestBody = true;
+	private boolean traceResponseBody = true;
+
+	public RestLoggingAspect(AccessLogger accessLogger) {
+		this.accessLogger = Objects.requireNonNull(accessLogger, "accessLogger must not be null");
+	}
+
+	public void setTraceRequestBody(boolean traceRequestBody) {
+		this.traceRequestBody = traceRequestBody;
+	}
+
+	public void setTraceResponseBody(boolean traceResponseBody) {
+		this.traceResponseBody = traceResponseBody;
+	}
+
 	@Pointcut("@annotation(org.springframework.web.bind.annotation.RequestMapping) || "
 			+ "@annotation(org.springframework.web.bind.annotation.GetMapping) || "
 			+ "@annotation(org.springframework.web.bind.annotation.PostMapping) || "
 			+ "@annotation(org.springframework.web.bind.annotation.PutMapping) || "
 			+ "@annotation(org.springframework.web.bind.annotation.PatchMapping) || "
 			+ "@annotation(org.springframework.web.bind.annotation.DeleteMapping)")
-	protected void onPointcut() {}
+	protected void onPointcut() {
+	}
 
-	@Override
-	protected Object getRequestBody(ProceedingJoinPoint joinPoint) {
-		Method proxiedMethod = AspectJUtils.getProxiedMethodImplementation(joinPoint);
-		Object[] args = joinPoint.getArgs();
-		Annotation[][] paramsAnnotations = proxiedMethod.getParameterAnnotations();
+	@Around("onPointcut()")
+	public Object handleLogging(ProceedingJoinPoint joinPoint) throws Throwable {
+		long start = System.currentTimeMillis();
+		Method method = AspectJUtils.getProxiedMethodImplementation(joinPoint);
+		LoggingAspectPointcut pointcutConfig = (method != null)
+				? AnnotatedElementUtils.findMergedAnnotation(method, LoggingAspectPointcut.class)
+				: null;
+
+		HttpServletRequest request = getCurrentHttpRequest();
+		String transactionType = resolveTransactionType(pointcutConfig, request);
+
+		if (request != null) {
+			request.setAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE, start);
+			request.setAttribute(TRANSACTION_TYPE_ATTRIBUTE, transactionType);
+			request.setAttribute(REQUEST_LOGGED_ATTRIBUTE, Boolean.TRUE);
+		}
+
+		Object requestBody = shouldTraceRequestBody(pointcutConfig)
+				? extractRequestBody(method, joinPoint.getArgs())
+				: null;
+		accessLogger.logRequest(transactionType, requestBody);
+
+		Object result = joinPoint.proceed();
+
+		long elapsedTime = System.currentTimeMillis() - start;
+		HttpStatusCode statusCode = resolveSuccessStatus(method, result);
+		Object unwrappedBody = (result instanceof ResponseEntity<?> responseEntity)
+				? responseEntity.getBody()
+				: result;
+		Object responseBody = shouldTraceResponseBody(pointcutConfig) ? unwrappedBody : null;
+
+		String statusValue = String.valueOf(statusCode.value());
+		String statusLabel = (statusCode instanceof HttpStatus httpStatus)
+				? httpStatus.getReasonPhrase()
+				: "OK";
+
+		accessLogger.logResponse(transactionType, responseBody, elapsedTime, statusValue, statusLabel);
+		return result;
+	}
+
+	String resolveTransactionType(LoggingAspectPointcut pointcutConfig, HttpServletRequest request) {
+		if (pointcutConfig != null && pointcutConfig.value() != null && !pointcutConfig.value().isEmpty()) {
+			return pointcutConfig.value();
+		}
+		if (request != null) {
+			return request.getMethod() + " " + request.getRequestURI();
+		}
+		return RequestChannels.HTTP_REST.name();
+	}
+
+	boolean shouldTraceRequestBody(LoggingAspectPointcut pointcutConfig) {
+		return traceRequestBody && (pointcutConfig == null || pointcutConfig.traceRequestBody());
+	}
+
+	boolean shouldTraceResponseBody(LoggingAspectPointcut pointcutConfig) {
+		return traceResponseBody && (pointcutConfig == null || pointcutConfig.traceResponseBody());
+	}
+
+	Object extractRequestBody(Method method, Object[] args) {
+		if (method == null || args == null || args.length == 0) {
+			return null;
+		}
 		for (int i = 0; i < args.length; i++) {
-			for (int j = 0; j < paramsAnnotations[i].length; j++) {
-				if (paramsAnnotations[i][j].annotationType().equals(RequestBody.class)) {
-					return args[i];
-				}
+			MethodParameter parameter = new MethodParameter(method, i);
+			if (parameter.hasParameterAnnotation(RequestBody.class)) {
+				return args[i];
 			}
 		}
 		return null;
 	}
 
-	@Override
-	protected String getFallbackTransactionType(Method proxiedMethod) {
-		ServletRequestAttributes servletRequestAttributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-		HttpServletRequest request = servletRequestAttributes.getRequest();
-		return request.getMethod() + " " + request.getRequestURI();
-	}
-
-	@Override
-	protected String resolveExceptionHttpStatus(Exception e) {
-		RestErrorDescriptor descriptor = RestExceptionMapping.resolve(e);
-		return String.valueOf(descriptor.status().value());
-	}
-
-	@Override
-	protected String resolveExceptionLabel(Exception e, String status) {
-		if ("500".equals(status)) {
-			return e.getMessage();
+	HttpStatusCode resolveSuccessStatus(Method method, Object result) {
+		if (result instanceof ResponseEntity<?> responseEntity) {
+			return responseEntity.getStatusCode();
 		}
-		return RestExceptionMapping.resolve(e).detail();
-	}
-
-	@Override
-	protected void onExceptionLogged(Exception e) {
-		RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
-		if (attributes instanceof ServletRequestAttributes servletAttributes) {
-			HttpServletRequest request = servletAttributes.getRequest();
-			if (request != null) {
-				request.setAttribute(EXCEPTION_LOGGED_ATTRIBUTE, Boolean.TRUE);
+		if (method != null) {
+			ResponseStatus responseStatus = AnnotatedElementUtils.findMergedAnnotation(method, ResponseStatus.class);
+			if (responseStatus != null) {
+				return responseStatus.code();
 			}
 		}
+		return HttpStatus.OK;
+	}
+
+	private HttpServletRequest getCurrentHttpRequest() {
+		RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
+		if (attributes instanceof ServletRequestAttributes servletAttributes) {
+			return servletAttributes.getRequest();
+		}
+		return null;
 	}
 }

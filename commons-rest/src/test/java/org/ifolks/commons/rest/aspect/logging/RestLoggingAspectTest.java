@@ -1,23 +1,82 @@
 package org.ifolks.commons.rest.aspect.logging;
 
-import java.util.Collections;
+import java.util.ArrayList;
+import java.util.List;
 
+import org.ifolks.commons.log.aspects.annotations.LoggingAspectPointcut;
+import org.ifolks.commons.log.logger.AccessLogger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.mock.http.MockHttpInputMessage;
+import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.security.authorization.AuthorizationDeniedException;
-import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
-import jakarta.validation.ConstraintViolationException;
-
 public class RestLoggingAspectTest {
+
+	static class RecordingAccessLogger extends AccessLogger {
+		record Entry(String txType, Object body, String status, String label) {
+		}
+
+		final List<Entry> requests = new ArrayList<>();
+		final List<Entry> responses = new ArrayList<>();
+
+		@Override
+		public void logRequest(String transactionType, Object requestBody) {
+			requests.add(new Entry(transactionType, requestBody, null, null));
+		}
+
+		@Override
+		public void logResponse(String transactionType, Object responseBody, Long responseTimeMillis,
+				String responseStatus, String responseLabel) {
+			responses.add(new Entry(transactionType, responseBody, responseStatus, responseLabel));
+		}
+	}
+
+	static class SampleController {
+
+		@PostMapping("/api/users")
+		public ResponseEntity<String> createUser(@RequestBody String payload) {
+			return ResponseEntity.status(HttpStatus.CREATED).body("created:" + payload);
+		}
+
+		@DeleteMapping("/api/users/1")
+		@ResponseStatus(HttpStatus.NO_CONTENT)
+		public void deleteUser() {
+		}
+
+		@GetMapping("/api/secret")
+		@LoggingAspectPointcut(value = "FETCH_SECRET", traceRequestBody = false, traceResponseBody = false)
+		public String fetchSecret() {
+			return "top-secret";
+		}
+
+		@GetMapping("/api/boom")
+		public String fail() {
+			throw new IllegalStateException("controller failure");
+		}
+	}
+
+	private RecordingAccessLogger accessLogger;
+	private SampleController proxiedController;
+
+	@BeforeEach
+	public void setUp() {
+		accessLogger = new RecordingAccessLogger();
+		RestLoggingAspect aspect = new RestLoggingAspect(accessLogger);
+		AspectJProxyFactory factory = new AspectJProxyFactory(new SampleController());
+		factory.addAspect(aspect);
+		proxiedController = factory.getProxy();
+	}
 
 	@AfterEach
 	public void tearDown() {
@@ -25,46 +84,52 @@ public class RestLoggingAspectTest {
 	}
 
 	@Test
-	public void testExceptionStatusAndLabelResolution() {
-		RestLoggingAspect aspect = new RestLoggingAspect();
+	public void testUnwrapsResponseEntityStatusAndBody() {
+		MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/users");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
-		Exception unreadable = new HttpMessageNotReadableException("bad json", new MockHttpInputMessage(new byte[0]));
-		Assertions.assertEquals("400", aspect.resolveExceptionHttpStatus(unreadable));
-		Assertions.assertEquals("invalid.payload", aspect.resolveExceptionLabel(unreadable, "400"));
+		ResponseEntity<String> response = proxiedController.createUser("alice");
 
-		Exception constraint = new ConstraintViolationException("invalid", Collections.emptySet());
-		Assertions.assertEquals("400", aspect.resolveExceptionHttpStatus(constraint));
-		Assertions.assertEquals("invalid.arguments", aspect.resolveExceptionLabel(constraint, "400"));
+		Assertions.assertEquals(HttpStatus.CREATED, response.getStatusCode());
+		Assertions.assertEquals(1, accessLogger.requests.size());
+		Assertions.assertEquals("POST /api/users", accessLogger.requests.get(0).txType());
+		Assertions.assertEquals("alice", accessLogger.requests.get(0).body());
 
-		Exception missingParam = new MissingServletRequestParameterException("id", "Long");
-		Assertions.assertEquals("400", aspect.resolveExceptionHttpStatus(missingParam));
-		Assertions.assertEquals("missing.parameter", aspect.resolveExceptionLabel(missingParam, "400"));
-
-		Exception auth = new BadCredentialsException("expired");
-		Assertions.assertEquals("401", aspect.resolveExceptionHttpStatus(auth));
-		Assertions.assertEquals("unauthorized", aspect.resolveExceptionLabel(auth, "401"));
-
-		Exception denied = new AccessDeniedException("denied");
-		Assertions.assertEquals("403", aspect.resolveExceptionHttpStatus(denied));
-		Assertions.assertEquals("access.denied", aspect.resolveExceptionLabel(denied, "403"));
-
-		Exception authDenied = new AuthorizationDeniedException("denied");
-		Assertions.assertEquals("403", aspect.resolveExceptionHttpStatus(authDenied));
-		Assertions.assertEquals("access.denied", aspect.resolveExceptionLabel(authDenied, "403"));
-
-		Exception boom = new RuntimeException("boom");
-		Assertions.assertEquals("500", aspect.resolveExceptionHttpStatus(boom));
-		Assertions.assertEquals("boom", aspect.resolveExceptionLabel(boom, "500"));
+		Assertions.assertEquals(1, accessLogger.responses.size());
+		Assertions.assertEquals("201", accessLogger.responses.get(0).status());
+		Assertions.assertEquals("Created", accessLogger.responses.get(0).label());
+		Assertions.assertEquals("created:alice", accessLogger.responses.get(0).body());
 	}
 
 	@Test
-	public void testOnExceptionLoggedMarksCurrentServletRequest() {
-		MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/items");
+	public void testHonorsResponseStatusAnnotationAndPointcutOverrides() {
+		MockHttpServletRequest deleteReq = new MockHttpServletRequest("DELETE", "/api/users/1");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(deleteReq));
+		proxiedController.deleteUser();
+
+		Assertions.assertEquals("204", accessLogger.responses.get(0).status());
+		Assertions.assertEquals("No Content", accessLogger.responses.get(0).label());
+
+		MockHttpServletRequest secretReq = new MockHttpServletRequest("GET", "/api/secret");
+		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(secretReq));
+		proxiedController.fetchSecret();
+
+		Assertions.assertEquals("FETCH_SECRET", accessLogger.requests.get(1).txType());
+		Assertions.assertEquals("FETCH_SECRET", accessLogger.responses.get(1).txType());
+		Assertions.assertNull(accessLogger.responses.get(1).body());
+	}
+
+	@Test
+	public void testPropagatesExceptionWithoutLoggingResponseSoExceptionHandlerCanHandleIt() {
+		MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/boom");
 		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
-		RestLoggingAspect aspect = new RestLoggingAspect();
-		aspect.onExceptionLogged(new RuntimeException("boom"));
+		Assertions.assertThrows(IllegalStateException.class, () -> proxiedController.fail());
 
-		Assertions.assertEquals(Boolean.TRUE, request.getAttribute(RestLoggingAspect.EXCEPTION_LOGGED_ATTRIBUTE));
+		Assertions.assertEquals(1, accessLogger.requests.size());
+		Assertions.assertTrue(accessLogger.responses.isEmpty(),
+				"RestLoggingAspect must leave error response logging to RestExceptionHandler");
+		Assertions.assertEquals(Boolean.TRUE, request.getAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE));
+		Assertions.assertEquals("GET /api/boom", request.getAttribute(RestLoggingAspect.TRANSACTION_TYPE_ATTRIBUTE));
 	}
 }

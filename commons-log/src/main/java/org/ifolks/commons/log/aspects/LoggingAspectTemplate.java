@@ -69,43 +69,21 @@ public abstract class LoggingAspectTemplate {
 			elapsedTime = System.currentTimeMillis() - start;
 			accessLogger.logResponse(transactionType, null, elapsedTime, e.getHttpErrorCode(), e.getMessage());
 			errorLogger.logApplicationException(e);
-			onExceptionLogged(e);
 			throw e;
 		} catch (Exception e) {
 			elapsedTime = System.currentTimeMillis() - start;
-			String status = resolveExceptionHttpStatus(e);
-			String label = resolveExceptionLabel(e, status);
-			accessLogger.logResponse(transactionType, null, elapsedTime, status, label);
-			if ("500".equals(status)) {
-				errorLogger.logException(e);
+			if (isAccessDeniedException(e)) {
+				accessLogger.logResponse(transactionType, null, elapsedTime, "403", "access.denied");
+				errorLogger.logException(e, "403", "access.denied");
+			} else if (isAuthenticationException(e)) {
+				accessLogger.logResponse(transactionType, null, elapsedTime, "401", "unauthorized");
+				errorLogger.logException(e, "401", "unauthorized");
 			} else {
-				errorLogger.logException(e, status, label);
+				accessLogger.logResponse(transactionType, null, elapsedTime, "500", e.getMessage());
+				errorLogger.logException(e);
 			}
-			onExceptionLogged(e);
 			throw e;
 		}
-	}
-
-	protected String resolveExceptionHttpStatus(Exception e) {
-		if (isAccessDeniedException(e)) {
-			return "403";
-		} else if (isAuthenticationException(e)) {
-			return "401";
-		}
-		return "500";
-	}
-
-	protected String resolveExceptionLabel(Exception e, String status) {
-		if ("403".equals(status)) {
-			return "access.denied";
-		} else if ("401".equals(status)) {
-			return "unauthorized";
-		}
-		return e.getMessage();
-	}
-
-	protected void onExceptionLogged(Exception e) {
-		// Extension hook for transport-specific subclasses (e.g. REST)
 	}
 	
 	protected boolean isAccessDeniedException(Throwable e) {

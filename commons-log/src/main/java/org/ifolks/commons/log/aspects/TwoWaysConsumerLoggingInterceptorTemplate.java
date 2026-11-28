@@ -76,42 +76,19 @@ public abstract class TwoWaysConsumerLoggingInterceptorTemplate {
 			throw e;
 		} catch (Exception e) {
 			elapsedTime = System.currentTimeMillis() - start;
-			if (isAccessDeniedException(e)) {
-				accessLogger.logInterfaceAnswer(transactionType, interfaceChannel, responseBody, elapsedTime, "403", "access.denied");
-			} else if (isAuthenticationException(e)) {
-				accessLogger.logInterfaceAnswer(transactionType, interfaceChannel, responseBody, elapsedTime, "401", "unauthorized");
-			} else {
-				accessLogger.logInterfaceAnswer(transactionType, interfaceChannel, responseBody, elapsedTime, "500", e.getMessage());
-			}
+			String errorStatus = resolveErrorStatus(e);
+			String errorLabel = resolveErrorLabel(e, errorStatus);
+			accessLogger.logInterfaceAnswer(transactionType, interfaceChannel, responseBody, elapsedTime, errorStatus, errorLabel);
 			throw e;
 		}
 	}
-	
-	protected boolean isAccessDeniedException(Throwable e) {
-		if (e == null) return false;
-		Class<?> clazz = e.getClass();
-		while (clazz != null && clazz != Object.class) {
-			String name = clazz.getName();
-			if ("org.springframework.security.access.AccessDeniedException".equals(name) ||
-				"org.springframework.security.authorization.AuthorizationDeniedException".equals(name)) {
-				return true;
-			}
-			clazz = clazz.getSuperclass();
-		}
-		return false;
+
+	protected String resolveErrorStatus(Exception e) {
+		return "500";
 	}
 
-	protected boolean isAuthenticationException(Throwable e) {
-		if (e == null) return false;
-		Class<?> clazz = e.getClass();
-		while (clazz != null && clazz != Object.class) {
-			String name = clazz.getName();
-			if ("org.springframework.security.core.AuthenticationException".equals(name)) {
-				return true;
-			}
-			clazz = clazz.getSuperclass();
-		}
-		return false;
+	protected String resolveErrorLabel(Exception e, String errorStatus) {
+		return e.getMessage();
 	}
 	
 	
