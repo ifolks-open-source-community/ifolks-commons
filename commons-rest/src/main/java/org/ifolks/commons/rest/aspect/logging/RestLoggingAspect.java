@@ -84,17 +84,22 @@ public class RestLoggingAspect {
 
 	@Around("onPointcut()")
 	public Object handleLogging(ProceedingJoinPoint joinPoint) throws Throwable {
-		long start = System.currentTimeMillis();
 		Method method = AspectJUtils.getProxiedMethodImplementation(joinPoint);
 		LoggingAspectPointcut pointcutConfig = (method != null)
 				? AnnotatedElementUtils.findMergedAnnotation(method, LoggingAspectPointcut.class)
 				: null;
 
 		HttpServletRequest request = getCurrentHttpRequest();
+		long start = (request != null
+				&& request.getAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE) instanceof Long filterStart)
+						? filterStart
+						: System.currentTimeMillis();
 		String transactionType = resolveTransactionType(pointcutConfig, request);
 
 		if (request != null) {
-			request.setAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE, start);
+			if (request.getAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE) == null) {
+				request.setAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE, start);
+			}
 			request.setAttribute(TRANSACTION_TYPE_ATTRIBUTE, transactionType);
 			request.setAttribute(REQUEST_LOGGED_ATTRIBUTE, Boolean.TRUE);
 		}
@@ -106,7 +111,7 @@ public class RestLoggingAspect {
 
 		Object result = joinPoint.proceed();
 
-		long elapsedTime = System.currentTimeMillis() - start;
+		long elapsedTime = Math.max(0L, System.currentTimeMillis() - start);
 		HttpStatusCode statusCode = resolveSuccessStatus(method, result);
 		Object unwrappedBody = (result instanceof ResponseEntity<?> responseEntity)
 				? responseEntity.getBody()

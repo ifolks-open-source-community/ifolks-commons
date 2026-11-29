@@ -5,6 +5,7 @@ import java.util.List;
 
 import org.ifolks.commons.log.aspects.annotations.LoggingAspectPointcut;
 import org.ifolks.commons.log.logger.AccessLogger;
+import org.ifolks.commons.rest.correlation.RestRequestContextFilter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -24,7 +25,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 public class RestLoggingAspectTest {
 
 	static class RecordingAccessLogger extends AccessLogger {
-		record Entry(String txType, Object body, String status, String label) {
+		record Entry(String txType, Object body, Long elapsedMillis, String status, String label) {
 		}
 
 		final List<Entry> requests = new ArrayList<>();
@@ -32,13 +33,13 @@ public class RestLoggingAspectTest {
 
 		@Override
 		public void logRequest(String transactionType, Object requestBody) {
-			requests.add(new Entry(transactionType, requestBody, null, null));
+			requests.add(new Entry(transactionType, requestBody, null, null, null));
 		}
 
 		@Override
 		public void logResponse(String transactionType, Object responseBody, Long responseTimeMillis,
 				String responseStatus, String responseLabel) {
-			responses.add(new Entry(transactionType, responseBody, responseStatus, responseLabel));
+			responses.add(new Entry(transactionType, responseBody, responseTimeMillis, responseStatus, responseLabel));
 		}
 	}
 
@@ -84,18 +85,24 @@ public class RestLoggingAspectTest {
 	}
 
 	@Test
-	public void testUnwrapsResponseEntityStatusAndBodyAndMarksResponseLogged() {
+	public void testUnwrapsResponseEntityPreservesFilterStartTimeAndMarksResponseLogged() {
 		MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/users");
+		long initialFilterStart = System.currentTimeMillis() - 150L;
+		request.setAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE, initialFilterStart);
 		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
 		ResponseEntity<String> response = proxiedController.createUser("alice");
 
 		Assertions.assertEquals(HttpStatus.CREATED, response.getStatusCode());
+		Assertions.assertEquals(initialFilterStart, request.getAttribute(RestRequestContextFilter.START_TIME_ATTRIBUTE),
+				"RestLoggingAspect must preserve START_TIME_ATTRIBUTE recorded by RestRequestContextFilter");
 		Assertions.assertEquals(1, accessLogger.requests.size());
 		Assertions.assertEquals("POST /api/users", accessLogger.requests.get(0).txType());
 		Assertions.assertEquals("alice", accessLogger.requests.get(0).body());
 
 		Assertions.assertEquals(1, accessLogger.responses.size());
+		Assertions.assertTrue(accessLogger.responses.get(0).elapsedMillis() >= 150L,
+				"Elapsed time must measure full end-to-end processing from filter entry");
 		Assertions.assertEquals("201", accessLogger.responses.get(0).status());
 		Assertions.assertEquals("Created", accessLogger.responses.get(0).label());
 		Assertions.assertEquals("created:alice", accessLogger.responses.get(0).body());

@@ -401,7 +401,7 @@ public class RestExceptionHandlerTest {
 		Assertions.assertEquals(1, accessLogger.requests.size());
 		Assertions.assertEquals(1, accessLogger.responses.size());
 		Assertions.assertEquals("401", accessLogger.responses.get(0).status());
-		Assertions.assertEquals("Unauthorized", accessLogger.responses.get(0).label());
+		Assertions.assertEquals("invalid_token", accessLogger.responses.get(0).label());
 		Assertions.assertEquals("corr-sec-401", accessLogger.responses.get(0).correlationId());
 		Assertions.assertTrue(errorLogger.errors.isEmpty(),
 				"Security filter rejections must not pollute ERROR_LOG");
@@ -424,7 +424,9 @@ public class RestExceptionHandlerTest {
 		Assertions.assertEquals(3, accessLogger.requests.size());
 		Assertions.assertEquals(3, accessLogger.responses.size());
 		Assertions.assertEquals("403", accessLogger.responses.get(1).status());
+		Assertions.assertEquals("insufficient_scope", accessLogger.responses.get(1).label());
 		Assertions.assertEquals("403", accessLogger.responses.get(2).status());
+		Assertions.assertEquals("insufficient_scope", accessLogger.responses.get(2).label());
 		Assertions.assertTrue(errorLogger.errors.isEmpty());
 	}
 
