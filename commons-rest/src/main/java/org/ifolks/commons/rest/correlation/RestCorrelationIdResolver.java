@@ -10,8 +10,8 @@ import jakarta.servlet.http.HttpServletRequest;
  * <p>
  * Default lookup priority:
  * <ol>
- * <li>{@code X-Correlation-Id} (de facto industry header)</li>
- * <li>{@code Correlation-Id} (legacy header)</li>
+ * <li>{@code X-Correlation-Id} (de facto industry header, bounded to {@code ^[A-Za-z0-9._:-]{1,128}$})</li>
+ * <li>{@code Correlation-Id} (legacy header, bounded to {@code ^[A-Za-z0-9._:-]{1,128}$})</li>
  * <li>{@code traceparent} (W3C Trace Context: extracts the 32-hex {@code trace-id})</li>
  * </ol>
  *
@@ -28,6 +28,7 @@ public final class RestCorrelationIdResolver {
 			HEADER_CORRELATION_ID,
 			HEADER_TRACEPARENT);
 
+	private static final Pattern SAFE_CORRELATION_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$");
 	private static final Pattern HEX_32_PATTERN = Pattern.compile("^[0-9a-fA-F]{32}$");
 	private static final String ZERO_TRACE_ID = "00000000000000000000000000000000";
 
@@ -56,7 +57,7 @@ public final class RestCorrelationIdResolver {
 				if (traceId != null) {
 					return traceId;
 				}
-			} else {
+			} else if (SAFE_CORRELATION_ID_PATTERN.matcher(trimmed).matches()) {
 				return trimmed;
 			}
 		}

@@ -21,9 +21,31 @@ public class RestCorrelationIdResolverTest {
 	@Test
 	public void testLegacyCorrelationIdFallback() {
 		MockHttpServletRequest request = new MockHttpServletRequest();
-		request.addHeader("correlation-id", "  legacy-456  ");
+		request.addHeader("correlation-id", "  legacy_456:ab.cd  ");
 
-		Assertions.assertEquals("legacy-456", RestCorrelationIdResolver.resolve(request));
+		Assertions.assertEquals("legacy_456:ab.cd", RestCorrelationIdResolver.resolve(request));
+	}
+
+	@Test
+	public void testAcceptsBoundaryLength128AndRejects129OrUnsafeCharacters() {
+		String maxValid = "a".repeat(128);
+		MockHttpServletRequest validMaxReq = new MockHttpServletRequest();
+		validMaxReq.addHeader("X-Correlation-Id", maxValid);
+		Assertions.assertEquals(maxValid, RestCorrelationIdResolver.resolve(validMaxReq));
+
+		// Oversized X-Correlation-Id (129 chars) is ignored and falls back to valid Correlation-Id
+		MockHttpServletRequest oversizedReq = new MockHttpServletRequest();
+		oversizedReq.addHeader("X-Correlation-Id", "a".repeat(129));
+		oversizedReq.addHeader("Correlation-Id", "fallback-valid-id");
+		Assertions.assertEquals("fallback-valid-id", RestCorrelationIdResolver.resolve(oversizedReq));
+
+		// Unsafe characters (spaces inside, quotes, braces, control chars) are rejected -> null
+		for (String unsafe : List.of("bad space", "bad\"quote", "{\"json\":1}", "semi;colon", "slash/path")) {
+			MockHttpServletRequest unsafeReq = new MockHttpServletRequest();
+			unsafeReq.addHeader("X-Correlation-Id", unsafe);
+			Assertions.assertNull(RestCorrelationIdResolver.resolve(unsafeReq),
+					"Expected unsafe correlation header to be rejected: " + unsafe);
+		}
 	}
 
 	@Test
