@@ -37,13 +37,13 @@ Add the core logging and REST interception modules to your Spring Boot project:
 <dependency>
     <groupId>org.ifolks.commons</groupId>
     <artifactId>commons-log</artifactId>
-    <version>1.2.0</version>
+    <version>1.3.0</version>
 </dependency>
 
 <dependency>
     <groupId>org.ifolks.commons</groupId>
     <artifactId>commons-rest</artifactId>
-    <version>1.2.0</version>
+    <version>1.3.0</version>
 </dependency>
 ```
 
