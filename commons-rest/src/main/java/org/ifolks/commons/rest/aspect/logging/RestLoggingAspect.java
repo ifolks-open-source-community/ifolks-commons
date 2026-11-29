@@ -31,8 +31,9 @@ import jakarta.servlet.http.HttpServletRequest;
  * outputs in {@code ACCESS_LOG} (enabling {@code @SensitiveData} redaction via {@link AccessLogger}).
  * <p>
  * Exceptions are intentionally allowed to propagate untouched to
- * {@link org.ifolks.commons.rest.exception.RestExceptionHandler}, which serves as the single place
- * translating and logging all HTTP errors.
+ * {@link org.ifolks.commons.rest.exception.RestExceptionHandler} (for MVC and domain errors) or
+ * outer Servlet/Security filters (for security rejections, whose {@code ACCESS_LOG} completion is
+ * guaranteed by {@link RestRequestContextFilter}).
  *
  * @author Nicolas Thibault
  */
@@ -46,8 +47,13 @@ public class RestLoggingAspect {
 	public static final String REQUEST_LOGGED_ATTRIBUTE = RestLoggingAspect.class.getName() + ".REQUEST_LOGGED";
 
 	/**
-	 * Request attribute storing the resolved {@code transactionType} so error responses logged by
-	 * {@link org.ifolks.commons.rest.exception.RestExceptionHandler} use the exact same identifier.
+	 * Request attribute indicating that {@code ACCESS_LOG} {@code RESPONSE} has already been emitted for this call.
+	 */
+	public static final String RESPONSE_LOGGED_ATTRIBUTE = RestLoggingAspect.class.getName() + ".RESPONSE_LOGGED";
+
+	/**
+	 * Request attribute storing the resolved {@code transactionType} so error or filter responses logged
+	 * downstream use the exact same identifier.
 	 */
 	public static final String TRANSACTION_TYPE_ATTRIBUTE = RestLoggingAspect.class.getName() + ".TRANSACTION_TYPE";
 
@@ -113,6 +119,9 @@ public class RestLoggingAspect {
 				: "OK";
 
 		accessLogger.logResponse(transactionType, responseBody, elapsedTime, statusValue, statusLabel);
+		if (request != null) {
+			request.setAttribute(RESPONSE_LOGGED_ATTRIBUTE, Boolean.TRUE);
+		}
 		return result;
 	}
 

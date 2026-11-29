@@ -18,8 +18,6 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.method.MethodValidationException;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -47,13 +45,15 @@ import jakarta.validation.ConstraintViolationException;
 
 /**
  * Centralized Spring MVC exception handler extending {@link ResponseEntityExceptionHandler} to
- * standardize all REST errors as RFC 9457 {@link ProblemDetail} responses and serve as the single
- * place logging REST failures into {@code ACCESS_LOG} and {@code ERROR_LOG}.
+ * standardize domain and MVC REST errors as RFC 9457 {@link ProblemDetail} responses and log them
+ * into {@code ACCESS_LOG} and {@code ERROR_LOG}.
  * <p>
- * Standard Spring MVC exceptions (400 binding/validation/payload, 404 unknown route, 405, 406,
- * 413, 415, etc.) are inherited from {@link ResponseEntityExceptionHandler} along with their
- * protocol headers (e.g. {@code Allow}, {@code Accept}) and normalized through
- * {@link #handleExceptionInternal}.
+ * Spring Security exceptions (such as method-level {@code AccessDeniedException},
+ * {@code AuthorizationDeniedException}, or {@code AuthenticationException}) are intentionally
+ * rethrown untouched so they propagate out of {@code DispatcherServlet} to Spring Security's native
+ * {@code ExceptionTranslationFilter} (preserving RFC 6750 {@code WWW-Authenticate} headers and
+ * anonymous-401 vs authenticated-403 semantics, while {@link RestRequestContextFilter} completes
+ * {@code ACCESS_LOG}).
  *
  * @author Nicolas Thibault
  */
@@ -72,7 +72,7 @@ public class RestExceptionHandler extends ResponseEntityExceptionHandler {
 	public ResponseEntity<Object> handleApplicationException(ApplicationException ex, WebRequest request) {
 		HttpStatus status = parseStatusOrDefault(ex.getHttpErrorCode(), HttpStatus.INTERNAL_SERVER_ERROR);
 		ProblemDetail problemDetail = buildProblemDetail(status, ex.getMessage(), ex.getClass().getName());
-		logError(ex, status, ex.getMessage(), request);
+		logHandledException(ex, status, ex.getMessage(), request);
 		return super.handleExceptionInternal(ex, problemDetail, HttpHeaders.EMPTY, status, request);
 	}
 
@@ -91,20 +91,56 @@ public class RestExceptionHandler extends ResponseEntityExceptionHandler {
 		return buildAndLog(ex, HttpStatus.CONFLICT, "concurrent.modification", "OptimisticLockingFailureException", request);
 	}
 
-	@ExceptionHandler(AuthenticationException.class)
-	public ResponseEntity<Object> handleAuthenticationException(AuthenticationException ex, WebRequest request) {
-		return buildAndLog(ex, HttpStatus.UNAUTHORIZED, "unauthorized", "AuthenticationException", request);
-	}
-
-	@ExceptionHandler(AccessDeniedException.class)
-	public ResponseEntity<Object> handleAccessDeniedException(AccessDeniedException ex, WebRequest request) {
-		return buildAndLog(ex, HttpStatus.FORBIDDEN, "access.denied", "AccessDeniedException", request);
-	}
-
 	@ExceptionHandler(Exception.class)
-	public ResponseEntity<Object> handleUnexpectedException(Exception ex, WebRequest request) {
+	public ResponseEntity<Object> handleUnexpectedException(Exception ex, WebRequest request) throws Exception {
+		if (isSpringSecurityException(ex)) {
+			throw ex;
+		}
 		return buildAndLog(ex, HttpStatus.INTERNAL_SERVER_ERROR, TechnicalError.ERROR_UNKNOWN,
 				TechnicalError.class.getName(), request);
+	}
+
+	/**
+	 * Records {@code ACCESS_LOG} ({@code REQUEST} if not yet emitted + {@code RESPONSE}) and
+	 * {@code ERROR_LOG} for an exception handled by a REST controller advice.
+	 * <p>
+	 * Exposed publicly so protocol-specific {@code @RestControllerAdvice} beans (for example,
+	 * RFC 6749 OAuth2 token endpoints returning {@code {"error", "error_description"}} instead of
+	 * RFC 9457 {@link ProblemDetail}) can record correlated telemetry in a single call.
+	 */
+	public void logHandledException(Exception ex, HttpStatusCode statusCode, String clientDetail, WebRequest webRequest) {
+		HttpStatus status = resolveHttpStatus(statusCode);
+		HttpServletRequest servletRequest = resolveServletRequest(webRequest);
+		String transactionType = resolveTransactionType(servletRequest);
+		long elapsedTime = resolveElapsedTime(servletRequest);
+
+		boolean requestAlreadyLogged = servletRequest != null
+				&& Boolean.TRUE.equals(servletRequest.getAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE));
+		if (!requestAlreadyLogged) {
+			accessLogger.logRequest(transactionType, null);
+			if (servletRequest != null) {
+				servletRequest.setAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE, Boolean.TRUE);
+			}
+		}
+
+		String statusValue = String.valueOf(status.value());
+		if (ex instanceof ApplicationException appEx) {
+			accessLogger.logResponse(transactionType, null, elapsedTime, statusValue, appEx.getMessage());
+			errorLogger.logApplicationException(appEx);
+		} else if (status.is5xxServerError()) {
+			String internalLabel = (ex.getMessage() != null && !ex.getMessage().isBlank())
+					? ex.getMessage()
+					: clientDetail;
+			accessLogger.logResponse(transactionType, null, elapsedTime, statusValue, internalLabel);
+			errorLogger.logException(ex, statusValue, internalLabel);
+		} else {
+			accessLogger.logResponse(transactionType, null, elapsedTime, statusValue, clientDetail);
+			errorLogger.logException(ex, statusValue, clientDetail);
+		}
+
+		if (servletRequest != null) {
+			servletRequest.setAttribute(RestLoggingAspect.RESPONSE_LOGGED_ATTRIBUTE, Boolean.TRUE);
+		}
 	}
 
 	@Override
@@ -125,7 +161,7 @@ public class RestExceptionHandler extends ResponseEntityExceptionHandler {
 		problemDetail.setDetail(mapping.detail());
 		problemDetail.setProperty("exception", mapping.exceptionName());
 
-		logError(ex, status, mapping.detail(), request);
+		logHandledException(ex, status, mapping.detail(), request);
 		return super.handleExceptionInternal(ex, problemDetail, headers, status, request);
 	}
 
@@ -135,7 +171,7 @@ public class RestExceptionHandler extends ResponseEntityExceptionHandler {
 			return super.handleExceptionInternal(ex, null, HttpHeaders.EMPTY, status, request);
 		}
 		ProblemDetail problemDetail = buildProblemDetail(status, detail, exceptionName);
-		logError(ex, status, detail, request);
+		logHandledException(ex, status, detail, request);
 		return super.handleExceptionInternal(ex, problemDetail, HttpHeaders.EMPTY, status, request);
 	}
 
@@ -185,34 +221,18 @@ public class RestExceptionHandler extends ResponseEntityExceptionHandler {
 		return new StandardErrorMapping(status.name().toLowerCase().replace('_', '.'), ex.getClass().getSimpleName());
 	}
 
-	private void logError(Exception ex, HttpStatus status, String clientDetail, WebRequest webRequest) {
-		HttpServletRequest servletRequest = resolveServletRequest(webRequest);
-		String transactionType = resolveTransactionType(servletRequest);
-		long elapsedTime = resolveElapsedTime(servletRequest);
-
-		boolean requestAlreadyLogged = servletRequest != null
-				&& Boolean.TRUE.equals(servletRequest.getAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE));
-		if (!requestAlreadyLogged) {
-			accessLogger.logRequest(transactionType, null);
-			if (servletRequest != null) {
-				servletRequest.setAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE, Boolean.TRUE);
+	static boolean isSpringSecurityException(Throwable ex) {
+		Class<?> clazz = (ex != null) ? ex.getClass() : null;
+		while (clazz != null && clazz != Object.class) {
+			String name = clazz.getName();
+			if ("org.springframework.security.access.AccessDeniedException".equals(name)
+					|| "org.springframework.security.authorization.AuthorizationDeniedException".equals(name)
+					|| "org.springframework.security.core.AuthenticationException".equals(name)) {
+				return true;
 			}
+			clazz = clazz.getSuperclass();
 		}
-
-		String statusValue = String.valueOf(status.value());
-		if (ex instanceof ApplicationException appEx) {
-			accessLogger.logResponse(transactionType, null, elapsedTime, statusValue, appEx.getMessage());
-			errorLogger.logApplicationException(appEx);
-		} else if (status.is5xxServerError()) {
-			String internalLabel = (ex.getMessage() != null && !ex.getMessage().isBlank())
-					? ex.getMessage()
-					: clientDetail;
-			accessLogger.logResponse(transactionType, null, elapsedTime, statusValue, internalLabel);
-			errorLogger.logException(ex, statusValue, internalLabel);
-		} else {
-			accessLogger.logResponse(transactionType, null, elapsedTime, statusValue, clientDetail);
-			errorLogger.logException(ex, statusValue, clientDetail);
-		}
+		return false;
 	}
 
 	private HttpServletRequest resolveServletRequest(WebRequest webRequest) {

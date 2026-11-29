@@ -84,7 +84,7 @@ public class RestLoggingAspectTest {
 	}
 
 	@Test
-	public void testUnwrapsResponseEntityStatusAndBody() {
+	public void testUnwrapsResponseEntityStatusAndBodyAndMarksResponseLogged() {
 		MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/users");
 		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
@@ -99,6 +99,8 @@ public class RestLoggingAspectTest {
 		Assertions.assertEquals("201", accessLogger.responses.get(0).status());
 		Assertions.assertEquals("Created", accessLogger.responses.get(0).label());
 		Assertions.assertEquals("created:alice", accessLogger.responses.get(0).body());
+		Assertions.assertEquals(Boolean.TRUE, request.getAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE));
+		Assertions.assertEquals(Boolean.TRUE, request.getAttribute(RestLoggingAspect.RESPONSE_LOGGED_ATTRIBUTE));
 	}
 
 	@Test
@@ -120,7 +122,7 @@ public class RestLoggingAspectTest {
 	}
 
 	@Test
-	public void testPropagatesExceptionWithoutLoggingResponseSoExceptionHandlerCanHandleIt() {
+	public void testPropagatesExceptionWithoutLoggingResponseSoDownstreamCanHandleIt() {
 		MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/boom");
 		RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
 
@@ -128,8 +130,9 @@ public class RestLoggingAspectTest {
 
 		Assertions.assertEquals(1, accessLogger.requests.size());
 		Assertions.assertTrue(accessLogger.responses.isEmpty(),
-				"RestLoggingAspect must leave error response logging to RestExceptionHandler");
+				"RestLoggingAspect must leave error response logging to RestExceptionHandler or RestRequestContextFilter");
 		Assertions.assertEquals(Boolean.TRUE, request.getAttribute(RestLoggingAspect.REQUEST_LOGGED_ATTRIBUTE));
+		Assertions.assertNull(request.getAttribute(RestLoggingAspect.RESPONSE_LOGGED_ATTRIBUTE));
 		Assertions.assertEquals("GET /api/boom", request.getAttribute(RestLoggingAspect.TRANSACTION_TYPE_ATTRIBUTE));
 	}
 }

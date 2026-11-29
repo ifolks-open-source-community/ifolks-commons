@@ -4,9 +4,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 import org.ifolks.commons.api.exception.ApplicationException;
 import org.ifolks.commons.api.exception.TechnicalError;
@@ -24,6 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpMethod;
@@ -36,9 +40,11 @@ import org.springframework.http.converter.json.ProblemDetailJacksonMixin;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authorization.AuthorizationDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,8 +52,15 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolationException;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -66,6 +79,14 @@ public class RestExceptionHandlerTest {
 		@Override
 		public String getHttpErrorCode() {
 			return "422";
+		}
+	}
+
+	static class CustomOAuth2ProtocolException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		CustomOAuth2ProtocolException(String message) {
+			super(message);
 		}
 	}
 
@@ -94,10 +115,62 @@ public class RestExceptionHandlerTest {
 				case "auth-401" -> throw new BadCredentialsException("expired jwt");
 				case "denied-403" -> throw new AccessDeniedException("forbidden");
 				case "authz-403" -> throw new AuthorizationDeniedException("method security denied");
+				case "oauth2-rfc6749" -> throw new CustomOAuth2ProtocolException("authorization.code.expired");
 				case "no-resource" -> throw new NoResourceFoundException(HttpMethod.GET, "/api/unknown", "api/unknown");
 				case "boom" -> throw new RuntimeException("internal SQL failure");
 				default -> new ItemPayload(tenant + ":" + id);
 			};
+		}
+	}
+
+	@RestControllerAdvice(assignableTypes = TestRestController.class)
+	@Order(Ordered.HIGHEST_PRECEDENCE)
+	public static class CustomProtocolExceptionAdvice {
+
+		private final RestExceptionHandler restExceptionHandler;
+
+		public CustomProtocolExceptionAdvice(RestExceptionHandler restExceptionHandler) {
+			this.restExceptionHandler = restExceptionHandler;
+		}
+
+		@ExceptionHandler(CustomOAuth2ProtocolException.class)
+		public ResponseEntity<Map<String, String>> handleProtocolError(CustomOAuth2ProtocolException ex, WebRequest request) {
+			restExceptionHandler.logHandledException(ex, HttpStatus.BAD_REQUEST, ex.getMessage(), request);
+			return ResponseEntity.badRequest()
+					.contentType(MediaType.APPLICATION_JSON)
+					.body(Map.of("error", "invalid_grant", "error_description", ex.getMessage()));
+		}
+	}
+
+	/**
+	 * Simulates Spring Security's {@code ExceptionTranslationFilter} sitting outside {@code DispatcherServlet}
+	 * and inside {@link RestRequestContextFilter}.
+	 */
+	static class SimulatedSecurityExceptionTranslationFilter extends OncePerRequestFilter {
+		@Override
+		protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+				throws ServletException, IOException {
+			try {
+				filterChain.doFilter(request, response);
+			} catch (ServletException ex) {
+				if (ex.getRootCause() instanceof AuthenticationException) {
+					response.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
+					response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+					return;
+				}
+				if (ex.getRootCause() instanceof AccessDeniedException) {
+					response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+					response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+					return;
+				}
+				throw ex;
+			} catch (AuthenticationException ex) {
+				response.setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"");
+				response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+			} catch (AccessDeniedException ex) {
+				response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\"");
+				response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+			}
 		}
 	}
 
@@ -157,11 +230,13 @@ public class RestExceptionHandlerTest {
 		TestRestController proxiedController = proxyFactory.getProxy();
 
 		RestExceptionHandler exceptionHandler = new RestExceptionHandler(accessLogger, errorLogger);
-		RestRequestContextFilter contextFilter = new RestRequestContextFilter();
+		CustomProtocolExceptionAdvice protocolAdvice = new CustomProtocolExceptionAdvice(exceptionHandler);
+		RestRequestContextFilter contextFilter = new RestRequestContextFilter(accessLogger);
+		SimulatedSecurityExceptionTranslationFilter securityFilter = new SimulatedSecurityExceptionTranslationFilter();
 
 		mockMvc = MockMvcBuilders.standaloneSetup(proxiedController)
-				.setControllerAdvice(exceptionHandler)
-				.addFilters(contextFilter)
+				.setControllerAdvice(protocolAdvice, exceptionHandler)
+				.addFilters(contextFilter, securityFilter)
 				.setMessageConverters(new JacksonJsonHttpMessageConverter())
 				.build();
 	}
@@ -225,7 +300,7 @@ public class RestExceptionHandlerTest {
 				.andReturn();
 		assertProblem(res400, 400, "item.object.missing", ObjectNotFoundException.class.getName());
 
-		// Request logged once by aspect, error response logged once by RestExceptionHandler
+		// Request logged once by aspect, error response logged once by RestExceptionHandler (no filter duplicate!)
 		Assertions.assertEquals(1, accessLogger.requests.size());
 		Assertions.assertEquals(1, accessLogger.responses.size());
 		Assertions.assertEquals("400", accessLogger.responses.get(0).status());
@@ -257,7 +332,7 @@ public class RestExceptionHandlerTest {
 	}
 
 	@Test
-	public void testEarlySpringMvcFailuresHandledByResponseEntityExceptionHandlerAndLogged() throws Exception {
+	public void testEarlySpringMvcFailuresHandledByResponseEntityExceptionHandlerAndLoggedOnce() throws Exception {
 		// 1. Malformed JSON -> 400 invalid.payload
 		MvcResult badJson = mockMvc.perform(post("/api/items")
 						.header("X-Correlation-Id", "corr-json")
@@ -271,6 +346,7 @@ public class RestExceptionHandlerTest {
 		Assertions.assertEquals(1, accessLogger.requests.size());
 		Assertions.assertEquals("POST /api/items", accessLogger.requests.get(0).txType());
 		Assertions.assertEquals("corr-json", accessLogger.requests.get(0).correlationId());
+		Assertions.assertEquals(1, accessLogger.responses.size());
 		Assertions.assertEquals(List.of("EX|400|invalid.payload|corr-json"), errorLogger.errors);
 
 		// 2. Path variable type mismatch -> 400 invalid.arguments
@@ -303,7 +379,7 @@ public class RestExceptionHandlerTest {
 				.andReturn();
 		assertProblem(unsupportedMedia, 415, "unsupported.media.type", "HttpMediaTypeNotSupportedException");
 
-		// 6. HTTP 404 NoResourceFoundException (no longer falling into 500!)
+		// 6. HTTP 404 NoResourceFoundException
 		MvcResult noResource = mockMvc.perform(get("/api/items/1").param("mode", "no-resource").header("X-Tenant", "t1"))
 				.andExpect(status().isNotFound())
 				.andReturn();
@@ -311,7 +387,69 @@ public class RestExceptionHandlerTest {
 	}
 
 	@Test
-	public void testSecurityAndConstraintAndUnexpected500Exceptions() throws Exception {
+	public void testSpringSecurityExceptionsRethrownToSecurityFilterWithRfc6750HeadersAndAccessLog() throws Exception {
+		// 1. AuthenticationException -> propagates out of DispatcherServlet to SecurityFilterChain (401 + WWW-Authenticate)
+		MvcResult auth401 = mockMvc.perform(get("/api/items/1")
+						.param("mode", "auth-401")
+						.header("X-Tenant", "t1")
+						.header("X-Correlation-Id", "corr-sec-401"))
+				.andExpect(status().isUnauthorized())
+				.andReturn();
+		Assertions.assertEquals("Bearer error=\"invalid_token\"", auth401.getResponse().getHeader("WWW-Authenticate"));
+		Assertions.assertEquals("", auth401.getResponse().getContentAsString());
+
+		Assertions.assertEquals(1, accessLogger.requests.size());
+		Assertions.assertEquals(1, accessLogger.responses.size());
+		Assertions.assertEquals("401", accessLogger.responses.get(0).status());
+		Assertions.assertEquals("Unauthorized", accessLogger.responses.get(0).label());
+		Assertions.assertEquals("corr-sec-401", accessLogger.responses.get(0).correlationId());
+		Assertions.assertTrue(errorLogger.errors.isEmpty(),
+				"Security filter rejections must not pollute ERROR_LOG");
+
+		// 2. AccessDeniedException & AuthorizationDeniedException -> rethrown to SecurityFilterChain (403 + WWW-Authenticate)
+		MvcResult denied403 = mockMvc.perform(get("/api/items/1")
+						.param("mode", "denied-403")
+						.header("X-Tenant", "t1"))
+				.andExpect(status().isForbidden())
+				.andReturn();
+		Assertions.assertEquals("Bearer error=\"insufficient_scope\"", denied403.getResponse().getHeader("WWW-Authenticate"));
+		Assertions.assertEquals("", denied403.getResponse().getContentAsString());
+
+		MvcResult authz403 = mockMvc.perform(get("/api/items/1")
+						.param("mode", "authz-403")
+						.header("X-Tenant", "t1"))
+				.andExpect(status().isForbidden())
+				.andReturn();
+		Assertions.assertEquals("Bearer error=\"insufficient_scope\"", authz403.getResponse().getHeader("WWW-Authenticate"));
+		Assertions.assertEquals(3, accessLogger.requests.size());
+		Assertions.assertEquals(3, accessLogger.responses.size());
+		Assertions.assertEquals("403", accessLogger.responses.get(1).status());
+		Assertions.assertEquals("403", accessLogger.responses.get(2).status());
+		Assertions.assertTrue(errorLogger.errors.isEmpty());
+	}
+
+	@Test
+	public void testCustomProtocolAdviceLogsOnceViaPublicLogHandledException() throws Exception {
+		MvcResult rfc6749 = mockMvc.perform(get("/api/items/1")
+						.param("mode", "oauth2-rfc6749")
+						.header("X-Tenant", "t1")
+						.header("X-Correlation-Id", "corr-oauth2"))
+				.andExpect(status().isBadRequest())
+				.andReturn();
+
+		Map<?, ?> body = jsonMapper.readValue(rfc6749.getResponse().getContentAsString(), Map.class);
+		Assertions.assertEquals("invalid_grant", body.get("error"));
+		Assertions.assertEquals("authorization.code.expired", body.get("error_description"));
+
+		Assertions.assertEquals(1, accessLogger.requests.size());
+		Assertions.assertEquals(1, accessLogger.responses.size());
+		Assertions.assertEquals("400", accessLogger.responses.get(0).status());
+		Assertions.assertEquals("authorization.code.expired", accessLogger.responses.get(0).label());
+		Assertions.assertEquals(List.of("EX|400|authorization.code.expired|corr-oauth2"), errorLogger.errors);
+	}
+
+	@Test
+	public void testConstraintConflictAndUnexpected500Exceptions() throws Exception {
 		MvcResult constraint = mockMvc.perform(get("/api/items/1").param("mode", "constraint").header("X-Tenant", "t1"))
 				.andExpect(status().isBadRequest())
 				.andReturn();
@@ -326,21 +464,6 @@ public class RestExceptionHandlerTest {
 				.andExpect(status().isConflict())
 				.andReturn();
 		assertProblem(optimisticLock, 409, "concurrent.modification", "OptimisticLockingFailureException");
-
-		MvcResult auth401 = mockMvc.perform(get("/api/items/1").param("mode", "auth-401").header("X-Tenant", "t1"))
-				.andExpect(status().isUnauthorized())
-				.andReturn();
-		assertProblem(auth401, 401, "unauthorized", "AuthenticationException");
-
-		MvcResult denied403 = mockMvc.perform(get("/api/items/1").param("mode", "denied-403").header("X-Tenant", "t1"))
-				.andExpect(status().isForbidden())
-				.andReturn();
-		assertProblem(denied403, 403, "access.denied", "AccessDeniedException");
-
-		MvcResult authz403 = mockMvc.perform(get("/api/items/1").param("mode", "authz-403").header("X-Tenant", "t1"))
-				.andExpect(status().isForbidden())
-				.andReturn();
-		assertProblem(authz403, 403, "access.denied", "AccessDeniedException");
 
 		// Unexpected 500 masks detail for HTTP caller while keeping internal message in server logs
 		MvcResult boom500 = mockMvc.perform(get("/api/items/1")

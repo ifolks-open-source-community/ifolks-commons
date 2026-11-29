@@ -48,19 +48,6 @@
 			<artifactId>spring-tx</artifactId>
 		</dependency>
 
-		<!-- spring security -->
-		<dependency>
-			<groupId>org.springframework.security</groupId>
-			<artifactId>spring-security-core</artifactId>
-		</dependency>
-
-		<!-- spring security web (optional: only needed when using RestSecurityExceptionHandler) -->
-		<dependency>
-			<groupId>org.springframework.security</groupId>
-			<artifactId>spring-security-web</artifactId>
-			<optional>true</optional>
-		</dependency>
-
 		<!-- jakarta validation api (ConstraintViolationException handling) -->
 		<dependency>
 			<groupId>jakarta.validation</groupId>
@@ -95,6 +82,12 @@
 		<dependency>
 			<groupId>org.springframework</groupId>
 			<artifactId>spring-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>org.springframework.security</groupId>
+			<artifactId>spring-security-core</artifactId>
 			<scope>test</scope>
 		</dependency>
 
