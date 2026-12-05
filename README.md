@@ -39,7 +39,7 @@ Import the Bill of Materials (`commons-bom`) in your parent `pom.xml`, then add 
         <dependency>
             <groupId>org.ifolks.commons</groupId>
             <artifactId>commons-bom</artifactId>
-            <version>2.0.0</version>
+            <version>2.1.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
