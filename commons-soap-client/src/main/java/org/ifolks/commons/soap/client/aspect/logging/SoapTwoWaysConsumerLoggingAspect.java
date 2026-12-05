@@ -8,6 +8,7 @@ import org.ifolks.commons.log.aspects.TwoWaysConsumerLoggingInterceptorTemplate;
 import org.ifolks.commons.log.context.RequestChannels;
 import org.ifolks.commons.log.logger.AccessLogger;
 import org.ifolks.commons.soap.client.annotations.SoapTwoWaysConsumer;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.Order;
 
 @Aspect
@@ -29,6 +30,13 @@ public class SoapTwoWaysConsumerLoggingAspect extends TwoWaysConsumerLoggingInte
 
 	@Override
 	protected String getFallbackTransactionType(Method proxiedMethod) {
-		return proxiedMethod.getAnnotation(SoapTwoWaysConsumer.class).value();
+		if (proxiedMethod == null) {
+			return RequestChannels.HTTP_SOAP.name();
+		}
+		SoapTwoWaysConsumer annotation = AnnotatedElementUtils.findMergedAnnotation(proxiedMethod,
+				SoapTwoWaysConsumer.class);
+		return (annotation != null && !annotation.value().isEmpty())
+				? annotation.value()
+				: RequestChannels.HTTP_SOAP.name();
 	}
 }

@@ -8,6 +8,7 @@ import org.ifolks.commons.jms.publisher.annotations.JmsObjectSender;
 import org.ifolks.commons.log.aspects.OneWayPublisherLoggingInterceptorTemplate;
 import org.ifolks.commons.log.context.RequestChannels;
 import org.ifolks.commons.log.logger.AccessLogger;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.annotation.Order;
 
 @Aspect
@@ -29,6 +30,12 @@ public class JmsObjectSenderLoggingAspect extends OneWayPublisherLoggingIntercep
 
 	@Override
 	protected String getFallbackTransactionType(Method proxiedMethod) {
-		return proxiedMethod.getAnnotation(JmsObjectSender.class).destination();
+		if (proxiedMethod == null) {
+			return RequestChannels.JMS.name();
+		}
+		JmsObjectSender annotation = AnnotatedElementUtils.findMergedAnnotation(proxiedMethod, JmsObjectSender.class);
+		return (annotation != null && !annotation.destination().isEmpty())
+				? annotation.destination()
+				: RequestChannels.JMS.name();
 	}
 }

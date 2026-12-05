@@ -2,13 +2,9 @@ package org.ifolks.commons.rest.client.aspect.logging;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
-import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Pointcut;
-import org.ifolks.commons.log.aspects.AspectJUtils;
 import org.ifolks.commons.log.aspects.TwoWaysConsumerLoggingInterceptorTemplate;
 import org.ifolks.commons.log.context.RequestChannels;
 import org.ifolks.commons.log.logger.AccessLogger;
@@ -60,42 +56,6 @@ public class RestTwoWaysConsumerLoggingAspect extends TwoWaysConsumerLoggingInte
 		return (annotation != null && !annotation.value().isEmpty())
 				? annotation.value()
 				: RequestChannels.HTTP_REST.name();
-	}
-
-	@Override
-	protected Object getSentBody(ProceedingJoinPoint joinPoint) {
-		Object[] args = joinPoint.getArgs();
-		if (args == null || args.length == 0) {
-			return null;
-		}
-
-		Method method = AspectJUtils.getProxiedMethodImplementation(joinPoint);
-		Parameter[] parameters = (method != null) ? method.getParameters() : null;
-
-		Map<String, Object> namedArgs = new LinkedHashMap<>();
-		Object singleValue = null;
-		int keptCount = 0;
-
-		for (int i = 0; i < args.length; i++) {
-			Object arg = args[i];
-			if (isIgnoredArgument(arg, parameters, i)) {
-				continue;
-			}
-			String paramName = (parameters != null && i < parameters.length)
-					? parameters[i].getName()
-					: ("arg" + i);
-			namedArgs.put(paramName, arg);
-			singleValue = arg;
-			keptCount++;
-		}
-
-		if (keptCount == 0) {
-			return null;
-		}
-		if (keptCount == 1) {
-			return singleValue;
-		}
-		return namedArgs;
 	}
 
 	@Override
@@ -151,7 +111,8 @@ public class RestTwoWaysConsumerLoggingAspect extends TwoWaysConsumerLoggingInte
 		return (message != null && !message.isBlank()) ? message : e.getClass().getSimpleName();
 	}
 
-	private static boolean isIgnoredArgument(Object arg, Parameter[] parameters, int index) {
+	@Override
+	protected boolean isIgnoredArgument(Object arg, Parameter[] parameters, int index) {
 		if (arg instanceof HttpHeaders) {
 			return true;
 		}

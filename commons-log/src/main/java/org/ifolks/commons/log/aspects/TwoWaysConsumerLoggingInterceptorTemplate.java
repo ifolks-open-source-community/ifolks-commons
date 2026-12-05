@@ -1,6 +1,7 @@
 package org.ifolks.commons.log.aspects;
 
 import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.util.Objects;
 
 import org.aspectj.lang.ProceedingJoinPoint;
@@ -113,11 +114,11 @@ public abstract class TwoWaysConsumerLoggingInterceptorTemplate {
 	protected abstract void onPointcut();
 
 	protected Object getSentBody(ProceedingJoinPoint joinPoint) {
-		Object[] args = joinPoint.getArgs();
-		if (args == null || args.length == 0) {
-			return null;
-		}
-		return args.length == 1 ? args[0] : args;
+		return OutboundArgumentExtractor.extractSentBody(joinPoint, this::isIgnoredArgument);
+	}
+
+	protected boolean isIgnoredArgument(Object arg, Parameter[] parameters, int index) {
+		return false;
 	}
 
 	protected boolean traceSentBody(Method proxiedMethod) {
