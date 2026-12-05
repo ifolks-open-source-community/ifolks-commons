@@ -24,35 +24,41 @@ To avoid documentation drift, complete architecture manuals, structured JSON sch
 👉 **[commons.ifolks.org](https://ifolks-org.atlassian.net/wiki/spaces/COMMONS/overview)**
 
 * 📖 **[User Guide](https://ifolks-org.atlassian.net/wiki/spaces/COMMONS/pages/1898086405/User+guide)**: Dual-channel logging (`ACCESS_LOG`, `ERROR_LOG`), distributed tracing & MDC propagation, GDPR data redaction (`@SensitiveData`), and `logback-spring.xml` setups.
-* 🛠 **[Developer Guide](https://ifolks-org.atlassian.net/wiki/spaces/COMMONS/pages/1898184722/Developer+guide)**: Multi-module breakdown, AOP Template Method patterns, aspect execution ordering (`@Order(0)` vs `@Order(2)`), and Jackson 3 serialization internals.
+* 🛠 **[Developer Guide](https://ifolks-org.atlassian.net/wiki/spaces/COMMONS/pages/1898184722/Developer+guide)**: Multi-module breakdown (`-server`/`-client`, `-listener`/`-publisher`), AOP Template Method patterns, aspect execution ordering (`@Order(0)` vs `@Order(2)`), and Jackson 3 serialization internals.
 * 📦 **[Releases & Changelogs](https://ifolks-org.atlassian.net/wiki/spaces/COMMONS/pages/1893007361/Releases)**: Detailed version history and upgrade notes.
 
 ---
 
 ## ⚡ Quickstart
 
-Add the core logging and REST interception modules to your Spring Boot project:
+Import the Bill of Materials (`commons-bom`) in your parent `pom.xml`, then add only the modules required by each architectural layer:
 
 ```xml
-<dependency>
-    <groupId>org.ifolks.commons</groupId>
-    <artifactId>commons-log</artifactId>
-    <version>1.3.0</version>
-</dependency>
-
-<dependency>
-    <groupId>org.ifolks.commons</groupId>
-    <artifactId>commons-rest</artifactId>
-    <version>1.3.0</version>
-</dependency>
+<dependencyManagement>
+    <dependencies>
+        <dependency>
+            <groupId>org.ifolks.commons</groupId>
+            <artifactId>commons-bom</artifactId>
+            <version>1.3.0</version>
+            <type>pom</type>
+            <scope>import</scope>
+        </dependency>
+    </dependencies>
+</dependencyManagement>
 ```
+
+* **Inbound REST API (`*-rest`)**: `commons-rest-server`
+* **Outbound REST Clients (`*-components`)**: `commons-rest-client`
+* **SOAP Endpoints / Clients**: `commons-soap-server` / `commons-soap-client`
+* **JMS Listeners / Publishers**: `commons-jms-listener` / `commons-jms-publisher`
+* **JPA Specifications & Helpers (`*-persistence`)**: `commons-jpa`
 
 Annotate sensitive fields on your DTOs or Java Records to guarantee zero log leaks:
 
 ```java
 public record UserForm(
     String username,
-    
+
     @SensitiveData // Redacted as "*****" in logs, preserved in REST API responses
     String password
 ) {}
